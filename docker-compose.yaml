@@ -1,0 +1,94 @@
+services:
+  kafka:
+    image: apache/kafka:3.9.1
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+    volumes:
+      - kafka_data:/var/lib/kafka/data
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list >/dev/null 2>&1"]
+      interval: 10s
+      timeout: 10s
+      retries: 20
+
+  kafka-init:
+    image: apache/kafka:3.9.1
+    depends_on:
+      kafka:
+        condition: service_healthy
+    command: ["/opt/kafka/bin/kafka-topics.sh", "--bootstrap-server", "kafka:9092", "--create", "--if-not-exists", "--topic", "wallet.transactions", "--partitions", "1", "--replication-factor", "1"]
+    restart: on-failure
+
+  wallet-db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: wallet
+      POSTGRES_USER: wallet
+      POSTGRES_PASSWORD: wallet
+    volumes:
+      - wallet_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U wallet -d wallet"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
+  balances-db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: balances
+      POSTGRES_USER: balances
+      POSTGRES_PASSWORD: balances
+    volumes:
+      - balances_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U balances -d balances"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
+  wallet:
+    build: .
+    command: ["python", "-m", "wallet"]
+    environment:
+      DATABASE_URL: postgresql://wallet:wallet@wallet-db:5432/wallet
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+    ports:
+      - "3000:3000"
+    depends_on:
+      wallet-db:
+        condition: service_healthy
+      kafka-init:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  balances:
+    build: .
+    command: ["python", "-m", "balances"]
+    environment:
+      DATABASE_URL: postgresql://balances:balances@balances-db:5432/balances
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+    ports:
+      - "3003:3003"
+    depends_on:
+      balances-db:
+        condition: service_healthy
+      kafka-init:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+volumes:
+  kafka_data:
+  wallet_data:
+  balances_data:
